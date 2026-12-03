@@ -17,7 +17,11 @@ const envSchema = z.object({
     .enum(["development", "production", "test"])
     .default("development"),
   APP_STAGE: z.enum(["dev", "test", "production"]).default("dev"),
+  PORT: z.coerce.number().int().positive().default(3001),
+  FRONTEND_URL: z.string().url().default("http://localhost:5173"),
   DATABASE_URL: z.string().startsWith("postgresql://"),
+  GEMINI_API_KEY: z.string().min(1).optional(),
+  GEMINI_MODEL: z.string().min(1).default("gemini-4-hydrogen"),
 });
 
 export type ENV = z.infer<typeof envSchema>;
