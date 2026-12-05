@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "cli": "tsx src/cli.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
@@ -14,8 +15,11 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.130",
+    "@ai-sdk/openai": "^4.0.128",
     "@epic-web/remember": "^1.1.0",
     "@google/genai": "^3.6.1",
+    "ai": "^7.0.188",
     "cors": "^2.8.5",
     "custom-env": "^2.0.6",
     "drizzle-orm": "^0.45.4",

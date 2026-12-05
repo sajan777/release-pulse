@@ -1,5 +1,8 @@
+import path from "node:path";
 import { env as loadEnv } from "custom-env";
 import { z } from "zod";
+
+const backendRoot = path.resolve(import.meta.dirname, "..");
 
 process.env.APP_STAGE = process.env.APP_STAGE || "dev";
 
@@ -7,9 +10,9 @@ const isDevelopment = process.env.APP_STAGE === "dev";
 const isTesting = process.env.APP_STAGE === "test";
 
 if (isDevelopment) {
-  loadEnv();
+  loadEnv(true, backendRoot);
 } else if (isTesting) {
-  loadEnv("test");
+  loadEnv("test", backendRoot);
 }
 
 const envSchema = z.object({
@@ -21,7 +24,7 @@ const envSchema = z.object({
   FRONTEND_URL: z.string().url().default("http://localhost:5173"),
   DATABASE_URL: z.string().startsWith("postgresql://"),
   GEMINI_API_KEY: z.string().min(1).optional(),
-  GEMINI_MODEL: z.string().min(1).default("gemini-4-hydrogen"),
+  GEMINI_MODEL: z.string().min(1).default("gemini-3.5-flash-lite"),
 });
 
 export type ENV = z.infer<typeof envSchema>;

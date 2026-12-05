@@ -1,0 +1,112 @@
+import { asc, eq, inArray } from "drizzle-orm";
+import db from "./connection.ts";
+import { messages, threads, toolCallLogs, users } from "./schema.ts";
+
+export type MessageRole = "user" | "assistant" | "system";
+export type ToolCallStatus = "pending" | "success" | "error";
+
+/** Ensures a user exists for the given email and returns the user row. */
+export async function ensureUser(email: string) {
+  const [inserted] = await db
+    .insert(users)
+    .values({ email })
+    .onConflictDoNothing({ target: users.email })
+    .returning();
+
+  if (inserted) return inserted;
+
+  const [existing] = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
+
+  if (!existing) {
+    throw new Error(`Failed to resolve user for email: ${email}`);
+  }
+
+  return existing;
+}
+
+/** Fetches a single thread by ID, or returns null if not found. */
+export async function getThreadById(threadId: string) {
+  const [thread] = await db
+    .select()
+    .from(threads)
+    .where(eq(threads.id, threadId))
+    .limit(1);
+
+  return thread ?? null;
+}
+
+/** Creates a new conversation thread for a user. */
+export async function createThread(userId: string, title: string) {
+  const [thread] = await db
+    .insert(threads)
+    .values({ userId, title })
+    .returning();
+
+  return thread;
+}
+
+/** Lists all messages in a thread ordered chronologically. */
+export async function getThreadMessages(threadId: string) {
+  return db
+    .select()
+    .from(messages)
+    .where(eq(messages.threadId, threadId))
+    .orderBy(asc(messages.createdAt));
+}
+
+/** Lists all tool call logs in a thread ordered chronologically. */
+export async function getThreadToolCallLogs(threadId: string) {
+  return db
+    .select()
+    .from(toolCallLogs)
+    .where(eq(toolCallLogs.threadId, threadId))
+    .orderBy(asc(toolCallLogs.createdAt));
+}
+
+/** Inserts a user, assistant, or system message in a thread. */
+export async function createMessage(
+  threadId: string,
+  role: MessageRole,
+  content: string,
+) {
+  const [message] = await db
+    .insert(messages)
+    .values({ threadId, role, content })
+    .returning();
+
+  return message;
+}
+
+/** Inserts a completed tool call log row into tool_call_logs. */
+export async function createToolCallLog(params: {
+  threadId: string;
+  toolName: string;
+  inputArgs: Record<string, unknown>;
+  outputResult: Record<string, unknown>;
+  status: Exclude<ToolCallStatus, "pending">;
+  durationMs: number;
+}) {
+  const [log] = await db
+    .insert(toolCallLogs)
+    .values(params)
+    .returning();
+
+  return log;
+}
+
+/** Links tool call logs produced during a turn to the saved assistant message. */
+export async function attachMessageToToolCallLogs(
+  logIds: string[],
+  messageId: string,
+) {
+  if (logIds.length === 0) return;
+
+  await db
+    .update(toolCallLogs)
+    .set({ messageId })
+    .where(inArray(toolCallLogs.id, logIds));
+}
