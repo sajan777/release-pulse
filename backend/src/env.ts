@@ -1,8 +1,23 @@
+import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { env as loadEnv } from "custom-env";
 import { z } from "zod";
 
-const backendRoot = path.resolve(import.meta.dirname, "..");
+function resolveBackendRoot() {
+  if (typeof import.meta.dirname === "string") {
+    return path.resolve(import.meta.dirname, "..");
+  }
+  if (typeof import.meta.url === "string") {
+    return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  }
+  if (fs.existsSync(path.join(process.cwd(), "drizzle.config.ts"))) {
+    return process.cwd();
+  }
+  return path.join(process.cwd(), "backend");
+}
+
+const backendRoot = resolveBackendRoot();
 
 process.env.APP_STAGE = process.env.APP_STAGE || "dev";
 
@@ -25,6 +40,8 @@ const envSchema = z.object({
   DATABASE_URL: z.string().startsWith("postgresql://"),
   GEMINI_API_KEY: z.string().min(1).optional(),
   GEMINI_MODEL: z.string().min(1).default("gemini-3.5-flash-lite"),
+  UPSTASH_VECTOR_REST_URL: z.string(),
+  UPSTASH_VECTOR_REST_TOKEN: z.string(),
 });
 
 export type ENV = z.infer<typeof envSchema>;

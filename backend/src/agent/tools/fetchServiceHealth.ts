@@ -1,59 +1,9 @@
 import { tool } from "ai";
 import { z } from "zod";
-
-type ServiceTelemetry = {
-  status: "healthy" | "degraded" | "down";
-  errorRatePct: number;
-  p95LatencyMs: number | null;
-  activeRelease: string;
-  recentDeploySha: string;
-  failingSignal: string | null;
-};
-
-const SERVICE_REGISTRY: Record<string, ServiceTelemetry> = {
-  "checkout-api": {
-    status: "degraded",
-    errorRatePct: 4.8,
-    p95LatencyMs: 1420,
-    activeRelease: "v2.18.4",
-    recentDeploySha: "a91f3c2",
-    failingSignal:
-      "502 Bad Gateway spikes on POST /v1/checkout/confirm in ap-south-1",
-  },
-  "auth-gateway": {
-    status: "healthy",
-    errorRatePct: 0.04,
-    p95LatencyMs: 62,
-    activeRelease: "v4.3.1",
-    recentDeploySha: "7c04b19",
-    failingSignal: null,
-  },
-  "billing-worker": {
-    status: "down",
-    errorRatePct: 100,
-    p95LatencyMs: null,
-    activeRelease: "v1.42.0",
-    recentDeploySha: "e32d810",
-    failingSignal:
-      "PostgreSQL connection pool exhausted after batch invoice migration",
-  },
-  "notifications-hub": {
-    status: "healthy",
-    errorRatePct: 0.12,
-    p95LatencyMs: 145,
-    activeRelease: "v3.9.2",
-    recentDeploySha: "5f81d04",
-    failingSignal: null,
-  },
-  "search-indexer": {
-    status: "degraded",
-    errorRatePct: 2.1,
-    p95LatencyMs: 890,
-    activeRelease: "v2.4.7",
-    recentDeploySha: "c19a47e",
-    failingSignal: "Consumer lag > 18,000 events on release-events topic",
-  },
-};
+import {
+  findServiceByName,
+  listAllServices,
+} from "../../db/serviceRepository.ts";
 
 export const fetchServiceHealth = tool({
   description:
@@ -73,28 +23,33 @@ export const fetchServiceHealth = tool({
   }),
   execute: async ({ serviceName, environment }) => {
     const normalized = serviceName.toLowerCase();
-    const entry = SERVICE_REGISTRY[normalized];
+    const entry = await findServiceByName(normalized);
     const checkedAt = new Date().toISOString();
 
     if (!entry) {
+      const available = await listAllServices();
       return {
         serviceName: normalized,
         environment,
         status: "unknown",
         failingSignal: `Service "${serviceName}" not found in telemetry registry.`,
-        availableServices: Object.keys(SERVICE_REGISTRY),
+        availableServices: available.map((s) => s.serviceName),
         checkedAt,
       };
     }
 
+    const { errorRatePct, ...restMetadata } = entry.metadata;
+
     return {
-      serviceName: normalized,
+      serviceName: entry.serviceName,
       environment,
-      ...entry,
+      status: entry.status,
+      failingSignal: entry.failingSignal,
+      ...restMetadata,
       errorRatePct:
         environment === "staging"
-          ? Number((entry.errorRatePct * 0.25).toFixed(2))
-          : entry.errorRatePct,
+          ? Number((errorRatePct * 0.25).toFixed(2))
+          : errorRatePct,
       checkedAt,
     };
   },

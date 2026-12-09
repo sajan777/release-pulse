@@ -19,11 +19,13 @@
     "@ai-sdk/openai": "^4.0.128",
     "@epic-web/remember": "^1.1.0",
     "@google/genai": "^3.6.1",
+    "@upstash/vector": "^1.2.6",
     "ai": "^7.0.188",
     "cors": "^2.8.5",
     "custom-env": "^2.0.6",
     "drizzle-orm": "^0.45.4",
     "express": "^5.1.0",
+    "helmet": "^9.0.0",
     "pg": "^8.16.3",
     "zod": "^4.1.12"
   },
@@ -38,5 +40,12 @@
   },
   "engines": {
     "node": ">=24.3.0"
+  },
+  "allowScripts": {
+    "es5-ext@0.10.64": true,
+    "esbuild@0.15.18": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": true,
+    "protobufjs@7.6.6": true
   }
 }

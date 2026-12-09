@@ -30,3 +30,18 @@ export interface ToolCallInfo {
   toolName: string;
   args: Record<string, unknown>;
 }
+
+export type ServiceTelemetry = {
+  status: "healthy" | "degraded" | "down";
+  errorRatePct: number;
+  p95LatencyMs: number | null;
+  activeRelease: string;
+  recentDeploySha: string;
+  failingSignal: string | null;
+};
+export type ServiceMetadata = {
+  errorRatePct: number;
+  p95LatencyMs: number | null;
+  activeRelease: string;
+  recentDeploySha: string;
+};

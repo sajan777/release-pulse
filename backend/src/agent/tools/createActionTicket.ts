@@ -1,5 +1,6 @@
 import { tool } from "ai";
 import { z } from "zod";
+import { findOpenTickets, insertTicket } from "../../db/chatRepository.ts";
 
 export const createActionTicket = tool({
   description:
@@ -9,7 +10,9 @@ export const createActionTicket = tool({
     serviceName: z.string().trim().min(1).describe("Affected service name"),
     severity: z
       .enum(["sev1", "sev2", "sev3"])
-      .describe("Incident severity: sev1 (down), sev2 (degraded), sev3 (minor)"),
+      .describe(
+        "Incident severity: sev1 (down), sev2 (degraded), sev3 (minor)",
+      ),
     summary: z
       .string()
       .trim()
@@ -34,18 +37,33 @@ export const createActionTicket = tool({
     recommendedAction,
     assignee,
   }) => {
-    const ticketNumber = Math.floor(1000 + Math.random() * 9000);
+    const existing = await findOpenTickets(serviceName);
+    if (existing) {
+      return {
+        alreadyExists: true,
+        ticketId: existing.ticketCode,
+        status: existing.status,
+        ticket: existing,
+        message: `An open ticket (${existing.ticketCode}) already exists for ${existing.serviceName}.`,
+      };
+    }
 
-    return {
-      ticketId: `RP-${ticketNumber}`,
-      status: "open",
+    const ticketNumber = Math.floor(1000 + Math.random() * 9000);
+    const created = await insertTicket({
+      ticketCode: `RP-${ticketNumber}`,
+      serviceName,
       title,
-      serviceName: serviceName.toLowerCase(),
       severity,
       summary,
       recommendedAction,
-      assignee: assignee ?? "oncall-platform",
-      createdAt: new Date().toISOString(),
+      assignee,
+    });
+
+    return {
+      alreadyExists: false,
+      ticketId: created.ticketCode,
+      status: created.status,
+      ticket: created,
     };
   },
 });

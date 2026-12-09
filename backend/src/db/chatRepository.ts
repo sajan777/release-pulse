@@ -1,6 +1,12 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import db from "./connection.ts";
-import { messages, threads, toolCallLogs, users } from "./schema.ts";
+import {
+  actionTickets,
+  messages,
+  threads,
+  toolCallLogs,
+  users,
+} from "./schema.ts";
 
 export type MessageRole = "user" | "assistant" | "system";
 export type ToolCallStatus = "pending" | "success" | "error";
@@ -90,10 +96,7 @@ export async function createToolCallLog(params: {
   status: Exclude<ToolCallStatus, "pending">;
   durationMs: number;
 }) {
-  const [log] = await db
-    .insert(toolCallLogs)
-    .values(params)
-    .returning();
+  const [log] = await db.insert(toolCallLogs).values(params).returning();
 
   return log;
 }
@@ -109,4 +112,47 @@ export async function attachMessageToToolCallLogs(
     .update(toolCallLogs)
     .set({ messageId })
     .where(inArray(toolCallLogs.id, logIds));
+}
+
+export async function findOpenTickets(serviceName: string) {
+  if (!serviceName) return null;
+  const normalizedService = serviceName.toLowerCase();
+
+  const [existing] = await db
+    .select()
+    .from(actionTickets)
+    .where(
+      and(
+        eq(actionTickets.serviceName, normalizedService),
+        eq(actionTickets.status, "open"),
+      ),
+    )
+    .limit(1);
+
+  return existing ?? null;
+}
+
+export async function insertTicket(params: {
+  ticketCode: string;
+  serviceName: string;
+  title: string;
+  severity: "sev1" | "sev2" | "sev3";
+  summary: string;
+  recommendedAction: string;
+  assignee?: string;
+}) {
+  const [created] = await db
+    .insert(actionTickets)
+    .values({
+      ticketCode: params.ticketCode,
+      serviceName: params.serviceName.toLowerCase(),
+      title: params.title,
+      severity: params.severity,
+      summary: params.summary,
+      recommendedAction: params.recommendedAction,
+      assignee: params.assignee ?? "oncall-platform",
+    })
+    .returning();
+
+  return created;
 }

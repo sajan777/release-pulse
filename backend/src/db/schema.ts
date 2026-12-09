@@ -6,6 +6,7 @@ import {
   jsonb,
   integer,
 } from "drizzle-orm/pg-core";
+import type { ServiceMetadata } from "../types/index.ts";
 
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -46,4 +47,29 @@ export const toolCallLogs = pgTable("tool_call_logs", {
   status: text("status", { enum: ["pending", "success", "error"] }).notNull(),
   durationMs: integer("duration_ms"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const actionTickets = pgTable("action_tickets", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  ticketCode: text("ticket_code").notNull().unique(),
+  serviceName: text("service_name").notNull(),
+  title: text("title").notNull(),
+  severity: text("severity", { enum: ["sev1", "sev2", "sev3"] }).notNull(),
+  status: text("status", { enum: ["open", "resolved"] })
+    .default("open")
+    .notNull(),
+  summary: text("summary").notNull(),
+  recommendedAction: text("recommended_action").notNull(),
+  assignee: text("assignee").default("oncall-platform").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const services = pgTable("services", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  serviceName: text("service_name").notNull().unique(),
+  environment: text("environment").default("prod").notNull(),
+  status: text("status", { enum: ["healthy", "degraded", "down"] }).notNull(),
+  failingSignal: text("failing_signal"),
+  metadata: jsonb("metadata").$type<ServiceMetadata>().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
