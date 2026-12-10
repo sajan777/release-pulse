@@ -41,3 +41,23 @@ export const validateParams = (schema: ZodType) => {
     }
   };
 };
+
+export const validateQuery = (schema: ZodType) => {
+  return (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.locals.query = schema.parse(req.query);
+      next();
+    } catch (e) {
+      if (e instanceof ZodError) {
+        return res.status(400).json({
+          error: "Query Validation Failed",
+          details: e.issues.map((err) => ({
+            field: err.path.join("."),
+            message: err.message,
+          })),
+        });
+      }
+      next(e);
+    }
+  };
+};

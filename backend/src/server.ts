@@ -7,6 +7,7 @@ import env from "./env.ts";
 import { errorHandler } from "./middleware/errorHandler.ts";
 import chatRoutes from "./routes/chatRoutes.ts";
 import serviceRoutes from "./routes/serviceRoutes.ts";
+import ticketRoutes from "./routes/ticketRoutes.ts";
 
 const app = express();
 
@@ -26,6 +27,7 @@ app.get("/health", async (_req, res) => {
 
 app.use("/api/chat", chatRoutes);
 app.use("/api/services", serviceRoutes);
+app.use("/api/tickets", ticketRoutes);
 
 app.use(errorHandler);
 

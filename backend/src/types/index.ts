@@ -45,3 +45,26 @@ export type ServiceMetadata = {
   activeRelease: string;
   recentDeploySha: string;
 };
+
+export type MessageRole = "user" | "assistant" | "system";
+export type ToolCallStatus = "pending" | "success" | "error";
+
+export type TicketStatus = "open" | "resolved";
+export type TicketSeverity = "sev1" | "sev2" | "sev3";
+
+export interface ListTicketsParams {
+  status?: TicketStatus;
+  severity?: TicketSeverity;
+  search?: string;
+  page: number;
+  limit: number;
+}
+
+export interface UpdateTicketInput {
+  status?: TicketStatus;
+  severity?: TicketSeverity;
+  title?: string;
+  summary?: string;
+  recommendedAction?: string;
+  assignee?: string;
+}

@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
+import type { MessageRole, ToolCallStatus } from "../types/index.ts";
 import db from "./connection.ts";
 import {
   actionTickets,
@@ -7,9 +8,6 @@ import {
   toolCallLogs,
   users,
 } from "./schema.ts";
-
-export type MessageRole = "user" | "assistant" | "system";
-export type ToolCallStatus = "pending" | "success" | "error";
 
 /** Ensures a user exists for the given email and returns the user row. */
 export async function ensureUser(email: string) {

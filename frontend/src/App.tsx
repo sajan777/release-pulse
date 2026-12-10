@@ -1,51 +1,21 @@
-import { type FormEvent, useEffect, useState } from "react";
-
-interface ServiceItem {
-  serviceName: string;
-  environment: string;
-}
-
-interface ServicesApiResponse {
-  ok: boolean;
-  services?: ServiceItem[];
-  error?: string;
-}
-
-interface ToolCallSummary {
-  logId: string;
-  toolName: string;
-  inputArgs: Record<string, unknown>;
-  outputResult: Record<string, unknown>;
-  status: "success" | "error";
-  durationMs: number;
-}
-
-interface ChatApiResponse {
-  ok: boolean;
-  database?: string;
-  threadId?: string;
-  userMessageId?: string;
-  assistantMessageId?: string;
-  reply?: string;
-  toolCalls?: ToolCallSummary[];
-  error?: string;
-}
-
-interface ChatEntry {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  toolCalls?: ToolCallSummary[];
-}
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { ServicesTable } from "./components/ServicesTable.tsx";
+import { TicketsTable } from "./components/TicketsTable.tsx";
+import { useDebouncedValue } from "./hooks/useDebouncedValue.ts";
+import type {
+  ActionTicket,
+  ChatApiResponse,
+  ChatEntry,
+  ServiceItem,
+  ServicesApiResponse,
+  TicketSeverity,
+  TicketsApiResponse,
+  TicketStatus,
+  ToolCallSummary,
+} from "./types.ts";
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "";
-
-const STATUS_BADGE_STYLES: Record<string, string> = {
-  healthy: "border-emerald-800 bg-emerald-950/60 text-emerald-300",
-  degraded: "border-amber-800 bg-amber-950/60 text-amber-300",
-  down: "border-red-800 bg-red-950/60 text-red-300",
-  unknown: "border-zinc-700 bg-zinc-900 text-zinc-400",
-};
+const TICKETS_PAGE_LIMIT = 5;
 
 export default function App() {
   const [backendStatus, setBackendStatus] = useState<string>("checking...");
@@ -58,6 +28,60 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const [tickets, setTickets] = useState<ActionTicket[]>([]);
+  const [ticketsTotal, setTicketsTotal] = useState(0);
+  const [ticketsPage, setTicketsPage] = useState(1);
+  const [ticketsTotalPages, setTicketsTotalPages] = useState(1);
+  const [ticketsLoading, setTicketsLoading] = useState(false);
+  const [mutatingTicketId, setMutatingTicketId] = useState<string | null>(null);
+  const [ticketSearch, setTicketSearch] = useState("");
+  const debouncedTicketSearch = useDebouncedValue(ticketSearch, 350);
+  const [ticketStatusFilter, setTicketStatusFilter] = useState<
+    "" | TicketStatus
+  >("");
+  const [ticketSeverityFilter, setTicketSeverityFilter] = useState<
+    "" | TicketSeverity
+  >("");
+
+  const fetchTickets = useCallback(
+    async (signal?: AbortSignal) => {
+      setTicketsLoading(true);
+
+      const params = new URLSearchParams({
+        page: String(ticketsPage),
+        limit: String(TICKETS_PAGE_LIMIT),
+      });
+      if (ticketStatusFilter) params.set("status", ticketStatusFilter);
+      if (ticketSeverityFilter) params.set("severity", ticketSeverityFilter);
+      if (debouncedTicketSearch.trim()) {
+        params.set("search", debouncedTicketSearch.trim());
+      }
+
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/tickets?${params.toString()}`,
+          { signal },
+        );
+        const data = (await res.json()) as TicketsApiResponse;
+        if (res.ok && data.ok) {
+          setTickets(data.items);
+          setTicketsTotal(data.total);
+          setTicketsTotalPages(data.totalPages);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      } finally {
+        setTicketsLoading(false);
+      }
+    },
+    [
+      ticketsPage,
+      ticketStatusFilter,
+      ticketSeverityFilter,
+      debouncedTicketSearch,
+    ],
+  );
 
   useEffect(() => {
     fetch(`${API_BASE}/api/chat`)
@@ -78,6 +102,15 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchTickets(controller.signal);
+
+    return () => {
+      controller.abort();
+    };
+  }, [fetchTickets]);
 
   function syncServiceStatuses(toolCalls: ToolCallSummary[] = []) {
     const updates: Record<string, string> = {};
@@ -137,6 +170,13 @@ export default function App() {
           },
         ]);
         setMessage("");
+
+        const touchedTickets = data.toolCalls?.some(
+          (call) => call.toolName === "createActionTicket",
+        );
+        if (touchedTickets) {
+          void fetchTickets();
+        }
       }
     } catch {
       setError("Could not reach Express backend on port 3001");
@@ -157,6 +197,56 @@ export default function App() {
     void sendPrompt(prompt);
   }
 
+  async function handleToggleTicketStatus(ticket: ActionTicket) {
+    const nextStatus: TicketStatus =
+      ticket.status === "open" ? "resolved" : "open";
+    setMutatingTicketId(ticket.id);
+    setError(null);
+
+    try {
+      const res = await fetch(`${API_BASE}/api/tickets/${ticket.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = (await res.json()) as { ok: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? "Failed to update ticket");
+      } else {
+        await fetchTickets();
+      }
+    } catch {
+      setError("Failed to update ticket");
+    } finally {
+      setMutatingTicketId(null);
+    }
+  }
+
+  async function handleDeleteTicket(ticketId: string) {
+    setMutatingTicketId(ticketId);
+    setError(null);
+
+    try {
+      const res = await fetch(`${API_BASE}/api/tickets/${ticketId}`, {
+        method: "DELETE",
+      });
+      const data = (await res.json()) as { ok: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? "Failed to delete ticket");
+      } else {
+        if (tickets.length === 1 && ticketsPage > 1) {
+          setTicketsPage((prev) => prev - 1);
+        } else {
+          await fetchTickets();
+        }
+      }
+    } catch {
+      setError("Failed to delete ticket");
+    } finally {
+      setMutatingTicketId(null);
+    }
+  }
+
   function handleNewThread() {
     setThreadId(null);
     setChatHistory([]);
@@ -164,7 +254,7 @@ export default function App() {
   }
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 px-6 py-10">
+    <main className="mx-auto flex min-h-screen max-w-4xl flex-col gap-6 px-6 py-10">
       <header className="flex items-center justify-between border-b border-zinc-800 pb-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">ReleasePulse</h1>
@@ -189,80 +279,39 @@ export default function App() {
         </div>
       </header>
 
-      <section className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/40">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-2.5">
-          <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-            Monitored Services
-          </h2>
-          <span className="text-xs text-zinc-500">
-            Click a service to triage
-          </span>
-        </div>
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-zinc-800/80 text-xs text-zinc-400">
-            <tr>
-              <th className="px-4 py-2 font-medium">Service</th>
-              <th className="px-4 py-2 font-medium">Env</th>
-              <th className="px-4 py-2 font-medium">Status</th>
-              <th className="px-4 py-2 text-right font-medium">Action</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-zinc-800/60">
-            {services.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={4}
-                  className="px-4 py-4 text-center text-xs text-zinc-500"
-                >
-                  No services loaded.
-                </td>
-              </tr>
-            ) : (
-              services.map((service) => {
-                const status = serviceStatuses[service.serviceName];
-                const badgeClass = status
-                  ? (STATUS_BADGE_STYLES[status] ?? STATUS_BADGE_STYLES.unknown)
-                  : "border-zinc-800 bg-zinc-900 text-zinc-500";
+      <ServicesTable
+        services={services}
+        serviceStatuses={serviceStatuses}
+        loading={loading}
+        onSelectService={handleServiceClick}
+      />
 
-                return (
-                  <tr
-                    key={service.serviceName}
-                    onClick={() => handleServiceClick(service)}
-                    className="cursor-pointer transition hover:bg-zinc-800/50"
-                  >
-                    <td className="px-4 py-2.5 font-mono text-xs text-zinc-100">
-                      {service.serviceName}
-                    </td>
-                    <td className="px-4 py-2.5 text-xs text-zinc-400">
-                      {service.environment}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <span
-                        className={`inline-block rounded-full border px-2 py-0.5 text-xs ${badgeClass}`}
-                      >
-                        {status ?? "not checked"}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleServiceClick(service);
-                        }}
-                        className="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-50"
-                      >
-                        Check
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </section>
+      <TicketsTable
+        tickets={tickets}
+        total={ticketsTotal}
+        page={ticketsPage}
+        totalPages={ticketsTotalPages}
+        loading={ticketsLoading}
+        mutatingId={mutatingTicketId}
+        search={ticketSearch}
+        statusFilter={ticketStatusFilter}
+        severityFilter={ticketSeverityFilter}
+        onSearchChange={(value) => {
+          setTicketSearch(value);
+          setTicketsPage(1);
+        }}
+        onStatusFilterChange={(value) => {
+          setTicketStatusFilter(value);
+          setTicketsPage(1);
+        }}
+        onSeverityFilterChange={(value) => {
+          setTicketSeverityFilter(value);
+          setTicketsPage(1);
+        }}
+        onPageChange={setTicketsPage}
+        onToggleStatus={(ticket) => void handleToggleTicketStatus(ticket)}
+        onDelete={(id) => void handleDeleteTicket(id)}
+      />
 
       <form onSubmit={handleSubmit} className="flex gap-2">
         <input
