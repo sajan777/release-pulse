@@ -56,6 +56,10 @@ function toConversationHistory(
 export async function runChatTurn(params: {
   threadId: string;
   userMessage: string;
+  abortSignal?: AbortSignal;
+  onToken?: (token: string) => void;
+  onToolCallStart?: (toolName: string, args: unknown) => void;
+  onToolCallEnd?: (toolCall: CompletedToolCallSummary) => void;
 }): Promise<ChatTurnResult> {
   // 1. Load prior messages before inserting the new user message (runAgent appends it)
   const previousRows = await getThreadMessages(params.threadId);
@@ -70,38 +74,58 @@ export async function runChatTurn(params: {
   const toolCalls: CompletedToolCallSummary[] = [];
   let reply = "";
 
-  await runAgent(params.userMessage, conversationHistory, {
-    onToken: () => {},
-    onToolCallStart: () => {},
-    onToolApproval: async () => true,
-    onToolCallEnd: async (toolName, rawResult, args = {}, durationMs = 1) => {
-      const outputResult = parseToolOutput(rawResult);
-      const status = "error" in outputResult ? "error" : "success";
+  await runAgent(
+    params.userMessage,
+    conversationHistory,
+    {
+      onToken: params.onToken ? params.onToken : () => {},
+      onToolCallStart: params.onToolCallStart
+        ? params.onToolCallStart
+        : () => {},
+      onToolApproval: async () => true,
+      onToolCallEnd: async (toolName, rawResult, args = {}, durationMs = 1) => {
+        const outputResult = parseToolOutput(rawResult);
+        const status: "error" | "success" =
+          "error" in outputResult ? "error" : "success";
 
-      const log = await createToolCallLog({
-        threadId: params.threadId,
-        toolName,
-        inputArgs: args,
-        outputResult,
-        status,
-        durationMs,
-      });
+        const log = await createToolCallLog({
+          threadId: params.threadId,
+          toolName,
+          inputArgs: args,
+          outputResult,
+          status,
+          durationMs,
+        });
+        const toolCall = {
+          logId: log.id,
+          toolName,
+          inputArgs: args,
+          outputResult,
+          status,
+          durationMs,
+        };
+        params.onToolCallEnd?.(toolCall);
 
-      toolCalls.push({
-        logId: log.id,
-        toolName,
-        inputArgs: args,
-        outputResult,
-        status,
-        durationMs,
-      });
+        toolCalls.push(toolCall);
+      },
+      onComplete: (response) => {
+        reply = response;
+      },
     },
-    onComplete: (response) => {
-      reply = response;
-    },
-  });
+    params.abortSignal,
+  );
 
   // 3. Save assistant reply and link the turn's tool logs to it
+  if (params.abortSignal?.aborted && !reply.trim()) {
+    return {
+      threadId: params.threadId,
+      userMessageId: userMessageRow.id,
+      assistantMessageId: "",
+      reply: "",
+      toolCalls,
+    };
+  }
+
   const finalReply =
     reply.trim() || "Completed tool checks with no additional text response.";
   const assistantMessageRow = await createMessage(

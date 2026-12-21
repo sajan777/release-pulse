@@ -4,6 +4,7 @@ import {
   createChatMessage,
   getChatByThreadId,
   getChatHealth,
+  streamChatMessage,
 } from "../controller/chatController.ts";
 import { validateBody, validateParams } from "../middleware/validation.ts";
 
@@ -22,5 +23,7 @@ const threadParamsSchema = z.object({
 router.get("/", getChatHealth);
 router.get("/:threadId", validateParams(threadParamsSchema), getChatByThreadId);
 router.post("/", validateBody(chatRequestSchema), createChatMessage);
+router.post("/stream", validateBody(chatRequestSchema), streamChatMessage);
+router.g;
 
 export default router;

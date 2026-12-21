@@ -1,7 +1,14 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ServicesTable } from "./components/ServicesTable.tsx";
 import { TicketsTable } from "./components/TicketsTable.tsx";
 import { useDebouncedValue } from "./hooks/useDebouncedValue.ts";
+import { readSseStream } from "./lib/sse.ts";
 import type {
   ActionTicket,
   ChatApiResponse,
@@ -28,6 +35,9 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [activeTool, setActiveTool] = useState<string | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const [tickets, setTickets] = useState<ActionTicket[]>([]);
   const [ticketsTotal, setTicketsTotal] = useState(0);
@@ -112,6 +122,14 @@ export default function App() {
     };
   }, [fetchTickets]);
 
+  useEffect(() => {
+    if (chatHistory.length === 0) return;
+    chatEndRef.current?.scrollIntoView({
+      behavior: loading ? "auto" : "smooth",
+      block: "end",
+    });
+  }, [chatHistory, activeTool, loading]);
+
   function syncServiceStatuses(toolCalls: ToolCallSummary[] = []) {
     const updates: Record<string, string> = {};
 
@@ -133,56 +151,138 @@ export default function App() {
     const trimmed = promptText.trim();
     if (!trimmed || loading) return;
 
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+
     setLoading(true);
+    setActiveTool(null);
     setError(null);
 
     const tempUserId = crypto.randomUUID();
+    const tempAssistantId = crypto.randomUUID();
     setChatHistory((prev) => [
       ...prev,
       { id: tempUserId, role: "user", content: trimmed },
+      { id: tempAssistantId, role: "assistant", content: "", toolCalls: [] },
     ]);
+    setMessage("");
 
     try {
-      const res = await fetch(`${API_BASE}/api/chat`, {
+      const res = await fetch(`${API_BASE}/api/chat/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: trimmed,
           ...(threadId ? { threadId } : {}),
         }),
+        signal: controller.signal,
       });
-      const data = (await res.json()) as ChatApiResponse;
 
-      if (!res.ok || !data.ok) {
-        setError(data.error ?? "Request failed");
-      } else {
-        if (data.threadId) {
-          setThreadId(data.threadId);
-        }
-        syncServiceStatuses(data.toolCalls);
-        setChatHistory((prev) => [
-          ...prev,
-          {
-            id: data.assistantMessageId ?? crypto.randomUUID(),
-            role: "assistant",
-            content: data.reply ?? "",
-            toolCalls: data.toolCalls,
-          },
-        ]);
-        setMessage("");
-
-        const touchedTickets = data.toolCalls?.some(
-          (call) => call.toolName === "createActionTicket",
+      if (!res.ok || !res.body) {
+        const errPayload = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        setError(errPayload.error ?? "Request failed");
+        setChatHistory((prev) =>
+          prev.filter((entry) => entry.id !== tempAssistantId),
         );
-        if (touchedTickets) {
-          void fetchTickets();
-        }
+        return;
       }
-    } catch {
-      setError("Could not reach Express backend on port 3001");
+
+      await readSseStream(res.body, (event, rawData) => {
+        const data = (rawData ?? {}) as Record<string, unknown>;
+
+        if (event === "thread" && typeof data.threadId === "string") {
+          setThreadId(data.threadId);
+          return;
+        }
+
+        if (event === "tool_start" && typeof data.toolName === "string") {
+          setActiveTool(`Running ${data.toolName}...`);
+          return;
+        }
+
+        if (event === "tool_end") {
+          setActiveTool(null);
+          const toolCall = data as unknown as ToolCallSummary;
+          syncServiceStatuses([toolCall]);
+          setChatHistory((prev) =>
+            prev.map((entry) =>
+              entry.id === tempAssistantId
+                ? { ...entry, toolCalls: [...(entry.toolCalls ?? []), toolCall] }
+                : entry,
+            ),
+          );
+          if (toolCall.toolName === "createActionTicket") {
+            void fetchTickets();
+          }
+          return;
+        }
+
+        if (event === "token" && typeof data.text === "string") {
+          const textChunk = data.text;
+          setChatHistory((prev) =>
+            prev.map((entry) =>
+              entry.id === tempAssistantId
+                ? { ...entry, content: entry.content + textChunk }
+                : entry,
+            ),
+          );
+          return;
+        }
+
+        if (event === "done") {
+          const doneResult = data as unknown as ChatApiResponse;
+          if (doneResult.threadId) {
+            setThreadId(doneResult.threadId);
+          }
+          setChatHistory((prev) =>
+            prev.map((entry) =>
+              entry.id === tempAssistantId
+                ? {
+                    ...entry,
+                    id: doneResult.assistantMessageId || tempAssistantId,
+                    content: doneResult.reply ?? entry.content,
+                  }
+                : entry,
+            ),
+          );
+          return;
+        }
+
+        if (event === "error" && typeof data.error === "string") {
+          setError(data.error);
+        }
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setChatHistory((prev) =>
+          prev.map((entry) =>
+            entry.id === tempAssistantId
+              ? {
+                  ...entry,
+                  content: entry.content
+                    ? `${entry.content}\n\n[Cancelled]`
+                    : "[Cancelled]",
+                }
+              : entry,
+          ),
+        );
+      } else {
+        setError("Could not reach Express backend on port 3001");
+        setChatHistory((prev) =>
+          prev.filter((entry) => entry.id !== tempAssistantId),
+        );
+      }
     } finally {
+      chatAbortRef.current = null;
+      setActiveTool(null);
       setLoading(false);
     }
+  }
+
+  function handleCancelStream() {
+    chatAbortRef.current?.abort();
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -248,6 +348,7 @@ export default function App() {
   }
 
   function handleNewThread() {
+    chatAbortRef.current?.abort();
     setThreadId(null);
     setChatHistory([]);
     setError(null);
@@ -321,6 +422,15 @@ export default function App() {
           placeholder="Ask about a service or release..."
           className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
         />
+        {loading && (
+          <button
+            type="button"
+            onClick={handleCancelStream}
+            className="rounded-lg border border-red-900/70 bg-red-950/50 px-4 py-2 text-sm font-medium text-red-200 transition hover:bg-red-950/80"
+          >
+            Cancel
+          </button>
+        )}
         <button
           type="submit"
           disabled={loading}
@@ -338,35 +448,48 @@ export default function App() {
 
       {chatHistory.length > 0 && (
         <section className="flex flex-col gap-3">
-          {chatHistory.map((entry) => (
-            <article
-              key={entry.id}
-              className={`rounded-lg border p-4 text-sm ${
-                entry.role === "user"
-                  ? "border-zinc-800 bg-zinc-900/30 text-zinc-300"
-                  : "border-zinc-800 bg-zinc-900/70 text-zinc-100"
-              }`}
-            >
-              <div className="mb-1.5 text-xs font-medium uppercase tracking-wider text-zinc-500">
-                {entry.role === "user" ? "You" : "ReleasePulse"}
-              </div>
-              <div className="whitespace-pre-wrap leading-relaxed">
-                {entry.content}
-              </div>
-              {entry.toolCalls && entry.toolCalls.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-1.5 border-t border-zinc-800/80 pt-2.5">
-                  {entry.toolCalls.map((call) => (
-                    <span
-                      key={call.logId}
-                      className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-xs text-zinc-400"
-                    >
-                      {call.toolName} ({call.durationMs}ms)
+          {chatHistory.map((entry, idx) => {
+            const isStreamingCurrent =
+              loading &&
+              idx === chatHistory.length - 1 &&
+              entry.role === "assistant";
+
+            return (
+              <article
+                key={entry.id}
+                className={`rounded-lg border p-4 text-sm ${
+                  entry.role === "user"
+                    ? "border-zinc-800 bg-zinc-900/30 text-zinc-300"
+                    : "border-zinc-800 bg-zinc-900/70 text-zinc-100"
+                }`}
+              >
+                <div className="mb-1.5 flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-500">
+                  <span>{entry.role === "user" ? "You" : "ReleasePulse"}</span>
+                  {isStreamingCurrent && activeTool && (
+                    <span className="font-mono normal-case text-amber-300">
+                      {activeTool}
                     </span>
-                  ))}
+                  )}
                 </div>
-              )}
-            </article>
-          ))}
+                <div className="whitespace-pre-wrap leading-relaxed">
+                  {entry.content || (isStreamingCurrent ? "Thinking..." : "")}
+                </div>
+                {entry.toolCalls && entry.toolCalls.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1.5 border-t border-zinc-800/80 pt-2.5">
+                    {entry.toolCalls.map((call) => (
+                      <span
+                        key={call.logId}
+                        className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-xs text-zinc-400"
+                      >
+                        {call.toolName} ({call.durationMs}ms)
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+          <div ref={chatEndRef} />
         </section>
       )}
     </main>

@@ -17,6 +17,7 @@ export async function runAgent(
   userMessage: string,
   conversationHistory: ModelMessage[] = [],
   callbacks?: AgentCallbacks,
+  abortSignal?: AbortSignal,
 ): Promise<ModelMessage[]> {
   const messages: ModelMessage[] = [
     ...conversationHistory,
@@ -27,6 +28,8 @@ export async function runAgent(
   let iterations = 0;
 
   while (iterations < MAX_AGENT_ITERATIONS) {
+    if (abortSignal?.aborted) break;
+
     iterations += 1;
     const result = streamText({
       model: google(env.GEMINI_MODEL),
@@ -36,6 +39,7 @@ export async function runAgent(
       telemetry: {
         isEnabled: true,
       },
+      abortSignal,
     });
 
     const toolCalls: ToolCallInfo[] = [];
@@ -44,6 +48,7 @@ export async function runAgent(
 
     try {
       for await (const chunk of result.stream) {
+        if (abortSignal?.aborted) break;
         if (chunk.type === "text-delta") {
           currentText += chunk.text;
           callbacks?.onToken(chunk.text);
@@ -59,6 +64,7 @@ export async function runAgent(
         }
       }
     } catch (error) {
+      if (abortSignal?.aborted) break;
       streamError = error as Error;
       if (
         !currentText &&
@@ -69,6 +75,8 @@ export async function runAgent(
     }
 
     fullResponse += currentText;
+
+    if (abortSignal?.aborted) break;
 
     if (streamError && !currentText) {
       fullResponse = "Unable to generate a response. Try again?";
