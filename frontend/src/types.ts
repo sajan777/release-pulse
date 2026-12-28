@@ -61,3 +61,42 @@ export interface TicketsApiResponse {
   totalPages: number;
   error?: string;
 }
+
+export interface ThreadItem {
+  id: string;
+  title: string;
+  createdAt: string;
+}
+
+export interface ThreadsApiResponse {
+  ok: boolean;
+  threads: ThreadItem[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  error?: string;
+}
+
+export interface ThreadDetailMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  createdAt: string;
+}
+
+export interface ThreadDetailToolLog {
+  id: string;
+  messageId: string | null;
+  toolName: string;
+  inputArgs: Record<string, unknown>;
+  outputResult: Record<string, unknown> | null;
+  status: "pending" | "success" | "error";
+  durationMs: number | null;
+}
+
+export interface ThreadDetailApiResponse {
+  ok: boolean;
+  thread: ThreadItem;
+  messages: ThreadDetailMessage[];
+  toolCallLogs: ThreadDetailToolLog[];
+  error?: string;
+}

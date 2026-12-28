@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { ServicesTable } from "./components/ServicesTable.tsx";
+import { ThreadsSidebar } from "./components/ThreadsSidebar.tsx";
 import { TicketsTable } from "./components/TicketsTable.tsx";
 import { useDebouncedValue } from "./hooks/useDebouncedValue.ts";
 import { readSseStream } from "./lib/sse.ts";
@@ -15,6 +16,9 @@ import type {
   ChatEntry,
   ServiceItem,
   ServicesApiResponse,
+  ThreadDetailApiResponse,
+  ThreadItem,
+  ThreadsApiResponse,
   TicketSeverity,
   TicketsApiResponse,
   TicketStatus,
@@ -23,6 +27,21 @@ import type {
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "";
 const TICKETS_PAGE_LIMIT = 5;
+const THREADS_PAGE_LIMIT = 15;
+const ACTIVE_THREAD_STORAGE_KEY = "releasepulse.activeThreadId";
+
+function mapThreadToolLog(
+  log: ThreadDetailApiResponse["toolCallLogs"][number],
+): ToolCallSummary {
+  return {
+    logId: log.id,
+    toolName: log.toolName,
+    inputArgs: log.inputArgs ?? {},
+    outputResult: log.outputResult ?? {},
+    status: log.status === "error" ? "error" : "success",
+    durationMs: log.durationMs ?? 0,
+  };
+}
 
 export default function App() {
   const [backendStatus, setBackendStatus] = useState<string>("checking...");
@@ -30,6 +49,13 @@ export default function App() {
   const [serviceStatuses, setServiceStatuses] = useState<
     Record<string, string>
   >({});
+  const [threads, setThreads] = useState<ThreadItem[]>([]);
+  const [threadsHasMore, setThreadsHasMore] = useState(false);
+  const [threadsCursor, setThreadsCursor] = useState<string | null>(null);
+  const [loadingThreads, setLoadingThreads] = useState(false);
+  const [loadingMoreThreads, setLoadingMoreThreads] = useState(false);
+  const [loadingThreadDetail, setLoadingThreadDetail] = useState(false);
+
   const [threadId, setThreadId] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<ChatEntry[]>([]);
   const [message, setMessage] = useState("");
@@ -37,6 +63,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [activeTool, setActiveTool] = useState<string | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
+  const threadLoadAbortRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const [tickets, setTickets] = useState<ActionTicket[]>([]);
@@ -93,6 +120,160 @@ export default function App() {
     ],
   );
 
+  const syncActiveThread = useCallback((id: string | null) => {
+    setThreadId(id);
+
+    if (id) {
+      localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, id);
+    } else {
+      localStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+    }
+
+    const url = new URL(window.location.href);
+    if (id) {
+      url.searchParams.set("thread", id);
+    } else {
+      url.searchParams.delete("thread");
+    }
+    window.history.replaceState({}, "", url.toString());
+  }, []);
+
+  const fetchInitialThreads = useCallback(async () => {
+    setLoadingThreads(true);
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/chat/threads?limit=${THREADS_PAGE_LIMIT}`,
+      );
+      const data = (await res.json()) as ThreadsApiResponse;
+      if (res.ok && data.ok) {
+        setThreads(data.threads);
+        setThreadsHasMore(data.hasMore);
+        setThreadsCursor(data.nextCursor);
+      }
+    } catch {
+      // ignore initial sidebar fetch errors when backend is offline
+    } finally {
+      setLoadingThreads(false);
+    }
+  }, []);
+
+  const fetchMoreThreads = useCallback(async () => {
+    if (!threadsHasMore || !threadsCursor || loadingMoreThreads) return;
+
+    setLoadingMoreThreads(true);
+    try {
+      const params = new URLSearchParams({
+        limit: String(THREADS_PAGE_LIMIT),
+        cursor: threadsCursor,
+      });
+      const res = await fetch(`${API_BASE}/api/chat/threads?${params.toString()}`);
+      const data = (await res.json()) as ThreadsApiResponse;
+      if (res.ok && data.ok) {
+        setThreads((prev) => {
+          const seen = new Set(prev.map((item) => item.id));
+          const next = data.threads.filter((item) => !seen.has(item.id));
+          return [...prev, ...next];
+        });
+        setThreadsHasMore(data.hasMore);
+        setThreadsCursor(data.nextCursor);
+      }
+    } catch {
+      // ignore pagination fetch failure
+    } finally {
+      setLoadingMoreThreads(false);
+    }
+  }, [threadsHasMore, threadsCursor, loadingMoreThreads]);
+
+  const syncServiceStatuses = useCallback(
+    (toolCalls: ToolCallSummary[] = []) => {
+      const updates: Record<string, string> = {};
+
+      for (const call of toolCalls) {
+        if (call.toolName !== "fetchServiceHealth") continue;
+        const name = call.outputResult.serviceName;
+        const status = call.outputResult.status;
+        if (typeof name === "string" && typeof status === "string") {
+          updates[name] = status;
+        }
+      }
+
+      if (Object.keys(updates).length > 0) {
+        setServiceStatuses((prev) => ({ ...prev, ...updates }));
+      }
+    },
+    [],
+  );
+
+  const loadThread = useCallback(
+    async (targetThreadId: string, clearOnNotFound = false) => {
+      threadLoadAbortRef.current?.abort();
+      const controller = new AbortController();
+      threadLoadAbortRef.current = controller;
+
+      setLoadingThreadDetail(true);
+      setError(null);
+
+      try {
+        const res = await fetch(`${API_BASE}/api/chat/${targetThreadId}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          if (clearOnNotFound && res.status === 404) {
+            syncActiveThread(null);
+            setChatHistory([]);
+          } else {
+            const errData = (await res.json().catch(() => ({}))) as {
+              error?: string;
+            };
+            setError(errData.error ?? "Failed to load conversation");
+          }
+          return;
+        }
+
+        const data = (await res.json()) as ThreadDetailApiResponse;
+        if (!data.ok) return;
+
+        const logsByMessage = new Map<string, ToolCallSummary[]>();
+        const allToolSummaries: ToolCallSummary[] = [];
+        for (const log of data.toolCallLogs) {
+          const summary = mapThreadToolLog(log);
+          allToolSummaries.push(summary);
+          if (!log.messageId) continue;
+          const list = logsByMessage.get(log.messageId) ?? [];
+          list.push(summary);
+          logsByMessage.set(log.messageId, list);
+        }
+
+        const mappedEntries: ChatEntry[] = data.messages
+          .filter(
+            (msg): msg is typeof msg & { role: "user" | "assistant" } =>
+              msg.role === "user" || msg.role === "assistant",
+          )
+          .map((msg) => ({
+            id: msg.id,
+            role: msg.role,
+            content: msg.content,
+            ...(msg.role === "assistant"
+              ? { toolCalls: logsByMessage.get(msg.id) ?? [] }
+              : {}),
+          }));
+
+        syncActiveThread(data.thread.id);
+        setChatHistory(mappedEntries);
+        syncServiceStatuses(allToolSummaries);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError("Could not load conversation");
+      } finally {
+        if (threadLoadAbortRef.current === controller) {
+          threadLoadAbortRef.current = null;
+          setLoadingThreadDetail(false);
+        }
+      }
+    },
+    [syncActiveThread, syncServiceStatuses],
+  );
+
   useEffect(() => {
     fetch(`${API_BASE}/api/chat`)
       .then((res) => res.json() as Promise<ChatApiResponse>)
@@ -111,7 +292,22 @@ export default function App() {
         }
       })
       .catch(() => {});
-  }, []);
+
+    void fetchInitialThreads();
+
+    const urlThreadId = new URLSearchParams(window.location.search).get(
+      "thread",
+    );
+    const savedThreadId =
+      urlThreadId || localStorage.getItem(ACTIVE_THREAD_STORAGE_KEY);
+    if (savedThreadId) {
+      void loadThread(savedThreadId, true);
+    }
+
+    return () => {
+      threadLoadAbortRef.current?.abort();
+    };
+  }, [fetchInitialThreads, loadThread]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -129,23 +325,6 @@ export default function App() {
       block: "end",
     });
   }, [chatHistory, activeTool, loading]);
-
-  function syncServiceStatuses(toolCalls: ToolCallSummary[] = []) {
-    const updates: Record<string, string> = {};
-
-    for (const call of toolCalls) {
-      if (call.toolName !== "fetchServiceHealth") continue;
-      const name = call.outputResult.serviceName;
-      const status = call.outputResult.status;
-      if (typeof name === "string" && typeof status === "string") {
-        updates[name] = status;
-      }
-    }
-
-    if (Object.keys(updates).length > 0) {
-      setServiceStatuses((prev) => ({ ...prev, ...updates }));
-    }
-  }
 
   async function sendPrompt(promptText: string) {
     const trimmed = promptText.trim();
@@ -193,7 +372,7 @@ export default function App() {
         const data = (rawData ?? {}) as Record<string, unknown>;
 
         if (event === "thread" && typeof data.threadId === "string") {
-          setThreadId(data.threadId);
+          syncActiveThread(data.threadId);
           return;
         }
 
@@ -234,7 +413,7 @@ export default function App() {
         if (event === "done") {
           const doneResult = data as unknown as ChatApiResponse;
           if (doneResult.threadId) {
-            setThreadId(doneResult.threadId);
+            syncActiveThread(doneResult.threadId);
           }
           setChatHistory((prev) =>
             prev.map((entry) =>
@@ -247,6 +426,7 @@ export default function App() {
                 : entry,
             ),
           );
+          void fetchInitialThreads();
           return;
         }
 
@@ -349,13 +529,14 @@ export default function App() {
 
   function handleNewThread() {
     chatAbortRef.current?.abort();
-    setThreadId(null);
+    threadLoadAbortRef.current?.abort();
+    syncActiveThread(null);
     setChatHistory([]);
     setError(null);
   }
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-4xl flex-col gap-6 px-6 py-10">
+    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-6 px-6 py-10">
       <header className="flex items-center justify-between border-b border-zinc-800 pb-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">ReleasePulse</h1>
@@ -364,134 +545,173 @@ export default function App() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {threadId && (
-            <button
-              type="button"
-              onClick={handleNewThread}
-              disabled={loading}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 disabled:opacity-50"
-            >
-              New Thread
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleNewThread}
+            disabled={loading}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 disabled:opacity-50"
+          >
+            New Thread
+          </button>
           <span className="rounded-full border border-zinc-800 bg-zinc-900 px-3 py-1 text-xs text-zinc-300">
             Backend: {backendStatus}
           </span>
         </div>
       </header>
 
-      <ServicesTable
-        services={services}
-        serviceStatuses={serviceStatuses}
-        loading={loading}
-        onSelectService={handleServiceClick}
-      />
-
-      <TicketsTable
-        tickets={tickets}
-        total={ticketsTotal}
-        page={ticketsPage}
-        totalPages={ticketsTotalPages}
-        loading={ticketsLoading}
-        mutatingId={mutatingTicketId}
-        search={ticketSearch}
-        statusFilter={ticketStatusFilter}
-        severityFilter={ticketSeverityFilter}
-        onSearchChange={(value) => {
-          setTicketSearch(value);
-          setTicketsPage(1);
-        }}
-        onStatusFilterChange={(value) => {
-          setTicketStatusFilter(value);
-          setTicketsPage(1);
-        }}
-        onSeverityFilterChange={(value) => {
-          setTicketSeverityFilter(value);
-          setTicketsPage(1);
-        }}
-        onPageChange={setTicketsPage}
-        onToggleStatus={(ticket) => void handleToggleTicketStatus(ticket)}
-        onDelete={(id) => void handleDeleteTicket(id)}
-      />
-
-      <form onSubmit={handleSubmit} className="flex gap-2">
-        <input
-          type="text"
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          placeholder="Ask about a service or release..."
-          className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
-        />
-        {loading && (
-          <button
-            type="button"
-            onClick={handleCancelStream}
-            className="rounded-lg border border-red-900/70 bg-red-950/50 px-4 py-2 text-sm font-medium text-red-200 transition hover:bg-red-950/80"
-          >
-            Cancel
-          </button>
-        )}
-        <button
-          type="submit"
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
+        <ThreadsSidebar
+          threads={threads}
+          activeThreadId={threadId}
+          hasMore={threadsHasMore}
+          loadingInitial={loadingThreads}
+          loadingMore={loadingMoreThreads}
           disabled={loading}
-          className="rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
-        >
-          {loading ? "Triaging..." : "Send"}
-        </button>
-      </form>
+          onSelectThread={(id) => void loadThread(id)}
+          onNewThread={handleNewThread}
+          onLoadMore={() => void fetchMoreThreads()}
+        />
 
-      {error && (
-        <p className="rounded-lg border border-red-900/60 bg-red-950/40 px-4 py-3 text-sm text-red-300">
-          {error}
-        </p>
-      )}
+        <div className="flex min-w-0 flex-col gap-6">
+          <ServicesTable
+            services={services}
+            serviceStatuses={serviceStatuses}
+            loading={loading}
+            onSelectService={handleServiceClick}
+          />
 
-      {chatHistory.length > 0 && (
-        <section className="flex flex-col gap-3">
-          {chatHistory.map((entry, idx) => {
-            const isStreamingCurrent =
-              loading &&
-              idx === chatHistory.length - 1 &&
-              entry.role === "assistant";
+          <TicketsTable
+            tickets={tickets}
+            total={ticketsTotal}
+            page={ticketsPage}
+            totalPages={ticketsTotalPages}
+            loading={ticketsLoading}
+            mutatingId={mutatingTicketId}
+            search={ticketSearch}
+            statusFilter={ticketStatusFilter}
+            severityFilter={ticketSeverityFilter}
+            onSearchChange={(value) => {
+              setTicketSearch(value);
+              setTicketsPage(1);
+            }}
+            onStatusFilterChange={(value) => {
+              setTicketStatusFilter(value);
+              setTicketsPage(1);
+            }}
+            onSeverityFilterChange={(value) => {
+              setTicketSeverityFilter(value);
+              setTicketsPage(1);
+            }}
+            onPageChange={setTicketsPage}
+            onToggleStatus={(ticket) => void handleToggleTicketStatus(ticket)}
+            onDelete={(id) => void handleDeleteTicket(id)}
+          />
 
-            return (
-              <article
-                key={entry.id}
-                className={`rounded-lg border p-4 text-sm ${
-                  entry.role === "user"
-                    ? "border-zinc-800 bg-zinc-900/30 text-zinc-300"
-                    : "border-zinc-800 bg-zinc-900/70 text-zinc-100"
-                }`}
+          <form onSubmit={handleSubmit} className="flex gap-2">
+            <input
+              type="text"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="Ask about a service or release..."
+              className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            />
+            {loading && (
+              <button
+                type="button"
+                onClick={handleCancelStream}
+                className="rounded-lg border border-red-900/70 bg-red-950/50 px-4 py-2 text-sm font-medium text-red-200 transition hover:bg-red-950/80"
               >
-                <div className="mb-1.5 flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-500">
-                  <span>{entry.role === "user" ? "You" : "ReleasePulse"}</span>
-                  {isStreamingCurrent && activeTool && (
-                    <span className="font-mono normal-case text-amber-300">
-                      {activeTool}
-                    </span>
-                  )}
-                </div>
-                <div className="whitespace-pre-wrap leading-relaxed">
-                  {entry.content || (isStreamingCurrent ? "Thinking..." : "")}
-                </div>
-                {entry.toolCalls && entry.toolCalls.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-1.5 border-t border-zinc-800/80 pt-2.5">
-                    {entry.toolCalls.map((call) => (
-                      <span
-                        key={call.logId}
-                        className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-xs text-zinc-400"
-                      >
-                        {call.toolName} ({call.durationMs}ms)
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-          <div ref={chatEndRef} />
-        </section>
-      )}
+                Cancel
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
+            >
+              {loading ? "Triaging..." : "Send"}
+            </button>
+          </form>
+
+          {error && (
+            <p className="rounded-lg border border-red-900/60 bg-red-950/40 px-4 py-3 text-sm text-red-300">
+              {error}
+            </p>
+          )}
+
+          {loadingThreadDetail ? (
+            <p className="rounded-lg border border-zinc-800 bg-zinc-900/40 px-4 py-6 text-center text-xs text-zinc-400">
+              Loading conversation...
+            </p>
+          ) : (
+            chatHistory.length > 0 && (
+              <section className="flex flex-col gap-3">
+                {chatHistory.map((entry, idx) => {
+                  const isStreamingCurrent =
+                    loading &&
+                    idx === chatHistory.length - 1 &&
+                    entry.role === "assistant";
+
+                  return (
+                    <article
+                      key={entry.id}
+                      className={`rounded-lg border p-4 text-sm ${
+                        entry.role === "user"
+                          ? "border-zinc-800 bg-zinc-900/30 text-zinc-300"
+                          : "border-zinc-800 bg-zinc-900/70 text-zinc-100"
+                      }`}
+                    >
+                      <div className="mb-1.5 flex items-center justify-between text-xs font-medium uppercase tracking-wider text-zinc-500">
+                        <span>
+                          {entry.role === "user" ? "You" : "ReleasePulse"}
+                        </span>
+                        {isStreamingCurrent && activeTool && (
+                          <span className="font-mono normal-case text-amber-300">
+                            {activeTool}
+                          </span>
+                        )}
+                      </div>
+                      <div className="whitespace-pre-wrap leading-relaxed">
+                        {entry.content ? (
+                          <>
+                            {entry.content}
+                            {isStreamingCurrent && (
+                              <span
+                                aria-hidden="true"
+                                className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse bg-zinc-300"
+                              />
+                            )}
+                          </>
+                        ) : isStreamingCurrent ? (
+                          <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                            <span className="h-1.5 w-1.5 animate-ping rounded-full bg-zinc-400" />
+                            Thinking...
+                          </span>
+                        ) : (
+                          ""
+                        )}
+                      </div>
+                      {entry.toolCalls && entry.toolCalls.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-1.5 border-t border-zinc-800/80 pt-2.5">
+                          {entry.toolCalls.map((call) => (
+                            <span
+                              key={call.logId}
+                              className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-xs text-zinc-400"
+                            >
+                              {call.toolName} ({call.durationMs}ms)
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+                <div ref={chatEndRef} />
+              </section>
+            )
+          )}
+        </div>
+      </div>
     </main>
   );
 }

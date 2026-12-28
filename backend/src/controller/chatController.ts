@@ -8,6 +8,7 @@ import {
   getThreadById,
   getThreadMessages,
   getThreadToolCallLogs,
+  listThreads,
 } from "../db/chatRepository.ts";
 import db from "../db/connection.ts";
 import env from "../env.ts";
@@ -151,4 +152,23 @@ export async function streamChatMessage(req: Request, res: Response) {
       res.end();
     }
   }
+}
+
+export async function getThreads(req: Request, res: Response) {
+  const { limit, cursor } = res.locals.query as {
+    limit: number;
+    cursor?: string;
+  };
+  const rows = await listThreads({
+    limit,
+    cursor,
+  });
+
+  const hasMore = rows.length > limit;
+  const items = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore
+    ? items[items.length - 1].createdAt.toISOString()
+    : null;
+
+  res.json({ ok: true, threads: items, hasMore, nextCursor });
 }

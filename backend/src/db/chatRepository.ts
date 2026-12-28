@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 import type { MessageRole, ToolCallStatus } from "../types/index.ts";
 import db from "./connection.ts";
 import {
@@ -153,4 +153,21 @@ export async function insertTicket(params: {
     .returning();
 
   return created;
+}
+
+export async function listThreads({
+  limit,
+  cursor,
+}: {
+  limit: number;
+  cursor?: string;
+}) {
+  const allThreads = await db
+    .select()
+    .from(threads)
+    .where(cursor ? lt(threads.createdAt, new Date(cursor)) : undefined)
+    .orderBy(desc(threads.createdAt))
+    .limit(limit + 1);
+
+  return allThreads;
 }
