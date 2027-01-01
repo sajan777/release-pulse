@@ -1,3 +1,4 @@
+import { useFocusTarget } from "../context/FocusTransitionContext.tsx";
 import type {
   ActionTicket,
   TicketSeverity,
@@ -50,6 +51,8 @@ export function TicketsTable({
   onToggleStatus,
   onDelete,
 }: TicketsTableProps) {
+  const searchInputRef = useFocusTarget<HTMLInputElement>("ticket-search");
+
   return (
     <section className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/40">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-4 py-2.5">
@@ -64,10 +67,11 @@ export function TicketsTable({
 
         <div className="flex flex-wrap items-center gap-2">
           <input
+            ref={searchInputRef}
             type="text"
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search code, service, title..."
+            placeholder="Search code, service, title... (⌘K)"
             className="w-48 rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
           />
           <select

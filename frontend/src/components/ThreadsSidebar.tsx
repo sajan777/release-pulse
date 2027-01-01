@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useFocusTransitionContext } from "../context/FocusTransitionContext.tsx";
 import type { ThreadItem } from "../types.ts";
 
 interface ThreadsSidebarProps {
@@ -39,6 +40,7 @@ export function ThreadsSidebar({
 }: ThreadsSidebarProps) {
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const { onRequestFocus } = useFocusTransitionContext();
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
@@ -75,7 +77,10 @@ export function ThreadsSidebar({
         </h2>
         <button
           type="button"
-          onClick={onNewThread}
+          onClick={() => {
+            onNewThread();
+            onRequestFocus("chat-input", true);
+          }}
           disabled={disabled}
           className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 hover:bg-zinc-800 disabled:opacity-50"
         >
@@ -103,7 +108,10 @@ export function ThreadsSidebar({
                 key={thread.id}
                 type="button"
                 disabled={disabled}
-                onClick={() => onSelectThread(thread.id)}
+                onClick={() => {
+                  onSelectThread(thread.id);
+                  onRequestFocus("chat-input", true);
+                }}
                 className={`flex w-full flex-col gap-0.5 rounded-md border px-2.5 py-2 text-left transition disabled:opacity-50 ${
                   isActive
                     ? "border-zinc-600 bg-zinc-800/90 text-zinc-100"

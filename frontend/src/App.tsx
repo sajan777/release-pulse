@@ -8,6 +8,10 @@ import {
 import { ServicesTable } from "./components/ServicesTable.tsx";
 import { ThreadsSidebar } from "./components/ThreadsSidebar.tsx";
 import { TicketsTable } from "./components/TicketsTable.tsx";
+import {
+  useFocusTarget,
+  useFocusTransitionContext,
+} from "./context/FocusTransitionContext.tsx";
 import { useDebouncedValue } from "./hooks/useDebouncedValue.ts";
 import { readSseStream } from "./lib/sse.ts";
 import type {
@@ -65,6 +69,8 @@ export default function App() {
   const chatAbortRef = useRef<AbortController | null>(null);
   const threadLoadAbortRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const { onRequestFocus } = useFocusTransitionContext();
+  const chatInputRef = useFocusTarget<HTMLInputElement>("chat-input");
 
   const [tickets, setTickets] = useState<ActionTicket[]>([]);
   const [ticketsTotal, setTicketsTotal] = useState(0);
@@ -480,8 +486,24 @@ export default function App() {
   async function handleToggleTicketStatus(ticket: ActionTicket) {
     const nextStatus: TicketStatus =
       ticket.status === "open" ? "resolved" : "open";
+    const matchesActiveFilter =
+      !ticketStatusFilter || ticketStatusFilter === nextStatus;
+    const prevTickets = tickets;
+    const prevTotal = ticketsTotal;
+
     setMutatingTicketId(ticket.id);
     setError(null);
+
+    if (matchesActiveFilter) {
+      setTickets((prev) =>
+        prev.map((item) =>
+          item.id === ticket.id ? { ...item, status: nextStatus } : item,
+        ),
+      );
+    } else {
+      setTickets((prev) => prev.filter((item) => item.id !== ticket.id));
+      setTicketsTotal((prev) => Math.max(0, prev - 1));
+    }
 
     try {
       const res = await fetch(`${API_BASE}/api/tickets/${ticket.id}`, {
@@ -489,39 +511,66 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: nextStatus }),
       });
-      const data = (await res.json()) as { ok: boolean; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
-        setError(data.error ?? "Failed to update ticket");
-      } else {
-        await fetchTickets();
+        throw new Error(data.error ?? "Failed to update ticket");
       }
-    } catch {
-      setError("Failed to update ticket");
+
+      if (!matchesActiveFilter) {
+        if (prevTickets.length === 1 && ticketsPage > 1) {
+          setTicketsPage((prev) => prev - 1);
+        } else if (ticketsTotalPages > 1) {
+          await fetchTickets();
+        }
+      }
+    } catch (err) {
+      if (matchesActiveFilter) {
+        setTickets((prev) =>
+          prev.map((item) => (item.id === ticket.id ? ticket : item)),
+        );
+      } else {
+        setTickets(prevTickets);
+        setTicketsTotal(prevTotal);
+      }
+      setError(err instanceof Error ? err.message : "Failed to update ticket");
     } finally {
       setMutatingTicketId(null);
     }
   }
 
   async function handleDeleteTicket(ticketId: string) {
+    const prevTickets = tickets;
+    const prevTotal = ticketsTotal;
+
     setMutatingTicketId(ticketId);
     setError(null);
+    setTickets((prev) => prev.filter((item) => item.id !== ticketId));
+    setTicketsTotal((prev) => Math.max(0, prev - 1));
 
     try {
       const res = await fetch(`${API_BASE}/api/tickets/${ticketId}`, {
         method: "DELETE",
       });
-      const data = (await res.json()) as { ok: boolean; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
-        setError(data.error ?? "Failed to delete ticket");
-      } else {
-        if (tickets.length === 1 && ticketsPage > 1) {
-          setTicketsPage((prev) => prev - 1);
-        } else {
-          await fetchTickets();
-        }
+        throw new Error(data.error ?? "Failed to delete ticket");
       }
-    } catch {
-      setError("Failed to delete ticket");
+
+      if (prevTickets.length === 1 && ticketsPage > 1) {
+        setTicketsPage((prev) => prev - 1);
+      } else if (ticketsTotalPages > 1) {
+        await fetchTickets();
+      }
+    } catch (err) {
+      setTickets(prevTickets);
+      setTicketsTotal(prevTotal);
+      setError(err instanceof Error ? err.message : "Failed to delete ticket");
     } finally {
       setMutatingTicketId(null);
     }
@@ -533,7 +582,36 @@ export default function App() {
     syncActiveThread(null);
     setChatHistory([]);
     setError(null);
+    onRequestFocus("chat-input", true);
   }
+
+  useEffect(() => {
+    function handleGlobalShortcuts(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        onRequestFocus("ticket-search", true);
+        return;
+      }
+
+      if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const target = event.target as HTMLElement | null;
+        const isEditable =
+          target?.tagName === "INPUT" ||
+          target?.tagName === "TEXTAREA" ||
+          target?.tagName === "SELECT" ||
+          target?.isContentEditable;
+        if (!isEditable) {
+          event.preventDefault();
+          onRequestFocus("chat-input", true);
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleGlobalShortcuts);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalShortcuts);
+    };
+  }, [onRequestFocus]);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-6 px-6 py-10">
@@ -609,10 +687,11 @@ export default function App() {
 
           <form onSubmit={handleSubmit} className="flex gap-2">
             <input
+              ref={chatInputRef}
               type="text"
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              placeholder="Ask about a service or release..."
+              placeholder="Ask about a service or release... (press /)"
               className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
             />
             {loading && (
